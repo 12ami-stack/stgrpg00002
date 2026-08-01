@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>English Commentating STG - Horizontal Compact</title>
+    <style>
+        * { box-sizing: border-box; } html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background-color: #0b0c10; font-family: sans-serif; }
+        canvas { display: block; width: 100%; height: 100%; } #ui-layer { position: absolute; top: 20px; left: 20px; color: #66fcf1; font-size: 24px; font-weight: bold; pointer-events: none; text-shadow: 2px 2px 4px #000; }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">SCORE: <span id="score">0</span></div><canvas id="gameCanvas"></canvas>
+    <script>
+        const canvas = document.getElementById('gameCanvas'), ctx = canvas.getContext('2d'), scoreEl = document.getElementById('score');
+        function resizeCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; } window.addEventListener('resize', resizeCanvas); resizeCanvas();
+        
+        let score = 0, shootTimer = 0; 
+        const player = { x: canvas.width / 2, y: canvas.height * 0.8, size: 18, speed: 6 }, bullets = [], enemies = [], particles = [], floatTexts = [];
+        
+        // キーボード入力管理
+        const keys = {};
+        window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+        window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+        // マウス座標管理
+        let mouseX = player.x, mouseY = player.y;
+        let isUsingMouse = false;
+        window.addEventListener('mousemove', (e) => {
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+            isUsingMouse = true;
+        });
+        // キーボード入力を検知したらマウス追従を一時無効化する
+        window.addEventListener('keydown', () => { isUsingMouse = false; });
+
+        const PATTERN_DATA = {
+            STRAIGHT: { color: '#ff4d4d', shape: 'triangle', intros: ["I am Charger-Red! Going straight down!", "Speed is everything! Catch me if you can!"], lives: ["No turns, just pure speed!", "Accelerating towards the target!"] },
+            ZIGZAG: { color: '#ffb300', shape: 'diamond', intros: ["Hello! I am Tracer-Gold! Watch my zigzag!", "Left, right, left, right! Confused yet?"], lives: ["Sliding side to side!", "You can't predict my path!"] },
+            SINEWAVE: { color: '#33ff33', shape: 'circle', intros: ["Wave-Green here! Feel the rhythm!", "Smooth curves and elegant movement!"], lives: ["Riding the mathematical wave!", "Do you like my wavy performance?"] },
+            STOP_SHOOT: { color: '#cc33ff', shape: 'square', intros: ["Turret-Purple has arrived. Stopping here.", "I will block your path right here!"], lives: ["Camping in the center zone!", "Holding the line. Come at me!"] }
+        };
+        const defeatPhrases = ["My movement pattern was read...!", "GG! Excellent aiming!", "Critical error! Shutting down!"];
+
+        class Enemy {
+            constructor() {
+                this.size = 22; this.x = Math.random() * (canvas.width - 200) + 100; this.y = -40; this.hp = 3; this.time = 0;
+                this.damageFlashTimer = 0;
+                const pts = Object.keys(PATTERN_DATA); this.pattern = pts[Math.floor(Math.random() * pts.length)]; const cfg = PATTERN_DATA[this.pattern];
+                this.color = cfg.color; this.shape = cfg.shape; this.speedY = Math.random() * 1.5 + 2; this.baseX = this.x; this.waveSpeed = Math.random() * 0.03 + 0.02; this.waveAmp = Math.random() * 100 + 80;
+                this.subtitle = cfg.intros[Math.floor(Math.random() * cfg.intros.length)]; this.subtitleTimer = 140; this.phraseChangeTimer = 180;
+            }
+            update() {
+                this.time++; this.phraseChangeTimer--;
+                if (this.damageFlashTimer > 0) this.damageFlashTimer--;
+                if (this.pattern === 'STRAIGHT') this.y += this.speedY * 1.5;
+                if (this.pattern === 'ZIGZAG') { this.y += this.speedY * 0.8; this.x += (Math.floor(this.time / 60) % 2 === 0 ? 1 : -1) * 4; }
+                if (this.pattern === 'SINEWAVE') { this.y += this.speedY * 0.9; this.x = this.baseX + Math.sin(this.time * this.waveSpeed) * this.waveAmp; }
+                if (this.pattern === 'STOP_SHOOT' && this.y < canvas.height * 0.3) this.y += this.speedY;
+                if (this.x < this.size) this.x = this.size; if (this.x > canvas.width - this.size) this.x = canvas.width - this.size;
+                if (this.phraseChangeTimer <= 0 && this.hp > 0) { const cfg = PATTERN_DATA[this.pattern]; this.subtitle = cfg.lives[Math.floor(Math.random() * cfg.lives.length)]; this.subtitleTimer = 120; this.phraseChangeTimer = 200 + Math.random() * 100; }
+                if (this.subtitleTimer > 0) this.subtitleTimer--;
+            }
+            draw() {
+                const drawColor = this.damageFlashTimer > 0 ? '#ff0000' : this.color;
+                ctx.fillStyle = drawColor; ctx.shadowBlur = 10; ctx.shadowColor = drawColor; ctx.beginPath();
+                if (this.shape === 'triangle') { ctx.moveTo(this.x, this.y + this.size); ctx.lineTo(this.x - this.size, this.y - this.size); ctx.lineTo(this.x + this.size, this.y - this.size); }
+                else if (this.shape === 'diamond') { ctx.moveTo(this.x, this.y - this.size); ctx.lineTo(this.x + this.size, this.y); ctx.lineTo(this.x, this.y + this.size); ctx.lineTo(this.x - this.size, this.y); }
+                else if (this.shape === 'circle') ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                else if (this.shape === 'square') ctx.rect(this.x - this.size, this.y - this.size, this.size * 2, this.size * 2);
+                ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0;
+                if (this.subtitleTimer > 0 && this.subtitle) {
+                    ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left';
+                    const tw = ctx.measureText(this.subtitle).width, bx = this.x + this.size + 12, by = this.y - 12;
+                    ctx.fillStyle = 'rgba(10, 15, 28, 0.85)'; ctx.strokeStyle = drawColor; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(bx, by, tw + 24, 30, 6); ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = '#ffffff'; ctx.fillText(this.subtitle, bx + 12, by + 18);
+                }
+            }
+            triggerDefeat() { 
+                const phrase = defeatPhrases[Math.floor(Math.random() * defeatPhrases.length)]; 
+                for (let i = 0; i < 20; i++) {
+                    particles.push(new Particle(this.x, this.y, this.color));
+                }
+                floatTexts.push(new FloatText(this.x, this.y, phrase, this.color));
+            }
+        }
+
+        class Bullet {
+            constructor(x, y) { this.x = x; this.y = y; this.radius = 4; this.speed = 14; }
+            update() { this.y -= this.speed; }
+            draw() { ctx.fillStyle = '#66fcf1'; ctx.shadowBlur = 8; ctx.shadowColor = '#66fcf1'; ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0; }
+        }
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x; this.y = y; this.color = color;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 6 + 2;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.alpha = 1.0;
+                this.decay = Math.random() * 0.03 + 0.02;
+            }
+            update() {
+                this.x += this.vx; this.y += this.vy;
+                this.alpha -= this.decay;
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = Math.max(this.alpha, 0);
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        class FloatText {
+            constructor(x, y, text, color) {
+                this.x = x; this.y = y; this.text = text; this.color = color;
+                this.timer = 70;
+            }
+            update() { this.timer--; }
+            draw() {
+                if (this.timer > 0 && this.text) {
+                    ctx.save();
+                    ctx.globalAlpha = Math.min(this.timer / 20, 1.0);
+                    ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'left';
+                    const tw = ctx.measureText(this.text).width, bx = this.x + 22 + 12, by = this.y - 12;
+                    ctx.fillStyle = 'rgba(10, 15, 28, 0.85)'; ctx.strokeStyle = this.color; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(bx, by, tw + 24, 30, 6); ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = '#ffffff'; ctx.fillText(this.text, bx + 12, by + 18);
+                    ctx.restore();
+                }
+            }
+        }
+
+        function loop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height); 
+            
+            // 自機の移動処理（マウス操作またはキーボード操作）
+            if (isUsingMouse) {
+                player.x += (mouseX - player.x) * 0.15;
+                player.y += (mouseY - player.y) * 0.15;
+            } else {
+                if ((keys['ArrowLeft'] || keys['KeyA']) && player.x > player.size) player.x -= player.speed;
+                if ((keys['ArrowRight'] || keys['KeyD']) && player.x < canvas.width - player.size) player.x += player.speed;
+                if ((keys['ArrowUp'] || keys['KeyW']) && player.y > player.size) player.y -= player.speed;
+                if ((keys['ArrowDown'] || keys['KeyS']) && player.y < canvas.height - player.size) player.y += player.speed;
+            }
+
+            ctx.fillStyle = '#45f3ff'; ctx.beginPath(); ctx.moveTo(player.x, player.y - player.size); ctx.lineTo(player.x - player.size, player.y + player.size); ctx.lineTo(player.x + player.size, player.y + player.size); ctx.closePath(); ctx.fill();
+            
+            // 自動弾発射の処理
+            if (++shootTimer >= 7) { 
+                bullets.push(new Bullet(player.x, player.y - player.size)); 
+                shootTimer = 0; 
+            }
+
+            if (Math.random() < 0.012 && enemies.filter(e => e.hp > 0).length < 5) enemies.push(new Enemy());
+            
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                const b = bullets[i]; b.update(); b.draw(); if (b.y < 0) { bullets.splice(i, 1); continue; }
+                for (let j = enemies.length - 1; j >= 0; j--) {
+                    const e = enemies[j]; 
+                    if (e.hp > 0 && Math.hypot(b.x - e.x, b.y - e.y) < e.size + b.radius) { 
+                        bullets.splice(i, 1); 
+                        e.hp--; 
+                        e.damageFlashTimer = 6;
+                        if (e.hp <= 0) { 
+                            e.triggerDefeat(); 
+                            score += 100; 
+                            scoreEl.textContent = score; 
+                            enemies.splice(j, 1); 
+                        } 
+                        break; 
+                    }
+                }
+            }
+
+            for (let i = enemies.length - 1; i >= 0; i--) { 
+                const e = enemies[i]; 
+                e.update(); 
+                e.draw(); 
+                if (e.y > canvas.height + 50) {
+                    enemies.splice(i, 1); 
+                }
+            }
+            
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.update();
+                p.draw();
+                if (p.alpha <= 0) particles.splice(i, 1);
+            }
+
+            for (let i = floatTexts.length - 1; i >= 0; i--) {
+                const ft = floatTexts[i];
+                ft.update();
+                ft.draw();
+                if (ft.timer <= 0) floatTexts.splice(i, 1);
+            }
+
+            requestAnimationFrame(loop);
+        }
+        loop();
+    </script>
+</body>
+</html>
+```[cite: 1]
